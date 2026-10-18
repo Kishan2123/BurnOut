@@ -1,0 +1,30 @@
+# Environments & Credentials
+.env
+.env.local
+.env.development
+.env.production
+.env.*.local
+*.env
+*.tokens.json
+.gmail_tokens.json
+gmail_tokens.json
+
+# Scratch & Debug Scripts
+test_*.mjs
+scratch_*.js
+
+# Dependencies
+node_modules/
+
+# Production builds
+dist/
+build/
+coverage/
+
+# Logs
+*.log
+logs/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*

@@ -1,0 +1,30 @@
+{
+  "name": "burnout-early-warning-system",
+  "version": "1.0.0",
+  "description": "Workforce Analytics & Early Warning Platform with Privacy-First Architecture",
+  "private": true,
+  "scripts": {
+    "install:all": "npm --prefix server install && npm --prefix client install",
+    "start": "npm run dev",
+    "dev": "concurrently -k -n server,client -c cyan,magenta \"npm run dev:server\" \"npm run dev:client\"",
+    "dev:server": "npm --prefix server run dev",
+    "dev:client": "npm --prefix client run dev",
+    "build:client": "npm --prefix client run build",
+    "build:server": "npm --prefix server run build",
+    "build": "npm run build:server && npm run build:client"
+  },
+  "keywords": [
+    "workforce-analytics",
+    "burnout-early-warning",
+    "privacy-first",
+    "differential-privacy",
+    "isolation-forest",
+    "explainable-ai",
+    "jd-r-model"
+  ],
+  "author": "Academic Project Team",
+  "license": "ISC",
+  "devDependencies": {
+    "concurrently": "^10.0.6"
+  }
+}

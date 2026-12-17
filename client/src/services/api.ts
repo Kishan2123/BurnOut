@@ -4,16 +4,48 @@ import {
   CommunicationAnalytics,
   DashboardResponse,
   IntegrationItem,
+  InternalMessage,
   PrivacySettings,
   ReportItem,
   RiskAnalysisResult,
   Role,
   Team,
+  TeamLeaderRecipient,
+  TeamOption,
   User,
   WorkloadAnalytics,
 } from '../types/index.js';
 
 const API_BASE = '/api';
+const AUTH_TOKEN_KEY = 'bews_auth_token';
+
+export function setAuthToken(token: string | null) {
+  try {
+    if (token) {
+      localStorage.setItem(AUTH_TOKEN_KEY, token);
+    } else {
+      localStorage.removeItem(AUTH_TOKEN_KEY);
+    }
+  } catch {
+    // Ignore storage access restrictions
+  }
+}
+
+export function getAuthToken(): string | null {
+  try {
+    return localStorage.getItem(AUTH_TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function authHeaders(extra?: Record<string, string>): Record<string, string> {
+  const token = getAuthToken();
+  return {
+    ...(extra || {}),
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+  };
+}
 
 export const api = {
   // Health
@@ -29,24 +61,39 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email, role }),
     });
-    return res.json();
+    const data = await res.json();
+    if (data?.token) {
+      setAuthToken(data.token);
+    }
+    return data;
   },
 
-  async getCurrentUser(): Promise<{ user: User }> {
-    const res = await fetch(`${API_BASE}/auth/me`);
-    return res.json();
+  async getCurrentUser(): Promise<{ user: User; token?: string }> {
+    const res = await fetch(`${API_BASE}/auth/me`, {
+      headers: authHeaders(),
+    });
+    const data = await res.json();
+    if (data?.token) {
+      setAuthToken(data.token);
+    }
+    return data;
   },
 
-  async switchDemoRole(role: Role): Promise<{ success: boolean; user: User }> {
+  async switchDemoRole(role: Role): Promise<{ success: boolean; user: User; token?: string }> {
     const res = await fetch(`${API_BASE}/auth/demo-switch`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ role }),
     });
-    return res.json();
+    const data = await res.json();
+    if (data?.token) {
+      setAuthToken(data.token);
+    }
+    return data;
   },
 
   async logout(): Promise<{ success: boolean }> {
+    setAuthToken(null);
     const res = await fetch(`${API_BASE}/auth/logout`, { method: 'POST' });
     return res.json();
   },
@@ -82,10 +129,72 @@ export const api = {
   },
 
   // Communication
-  async getCommunication(teamId?: string): Promise<CommunicationAnalytics & { integrations: any[]; metadataPrivacyDeclaration: any }> {
-    const q = teamId ? `?teamId=${encodeURIComponent(teamId)}` : '';
-    const res = await fetch(`${API_BASE}/communication${q}`);
+  async getCommunication(teamId?: string, range?: string): Promise<CommunicationAnalytics & { integrations: any[]; metadataPrivacyDeclaration: any }> {
+    const q = new URLSearchParams();
+    if (teamId) q.set('teamId', teamId);
+    if (range) q.set('range', range);
+    const qs = q.toString() ? `?${q.toString()}` : '';
+    const res = await fetch(`${API_BASE}/communication${qs}`, {
+      headers: authHeaders(),
+    });
+    if (!res.ok) {
+      const errBody = await res.json().catch(() => ({}));
+      throw new Error(errBody.error || `Communication request failed (${res.status})`);
+    }
     return res.json();
+  },
+
+  // Internal HR-to-Team-Leader Messages (Strictly separate from Gmail metadata)
+  async getMessageRecipients(): Promise<{ teamLeaders: TeamLeaderRecipient[]; teams: TeamOption[] }> {
+    const res = await fetch(`${API_BASE}/messages/recipients`, {
+      headers: authHeaders(),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || `Failed to load recipients (${res.status})`);
+    }
+    return data;
+  },
+
+  async getInternalMessages(): Promise<{ messages: InternalMessage[]; unreadCount: number }> {
+    const res = await fetch(`${API_BASE}/messages`, {
+      headers: authHeaders(),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || `Failed to load internal messages (${res.status})`);
+    }
+    return data;
+  },
+
+  async sendInternalMessage(payload: {
+    recipientUserId?: string | null;
+    teamId: string;
+    subject: string;
+    messageContent: string;
+  }): Promise<{ success: boolean; message: InternalMessage }> {
+    const res = await fetch(`${API_BASE}/messages`, {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || `Failed to send message (${res.status})`);
+    }
+    return data;
+  },
+
+  async markInternalMessageRead(messageId: string): Promise<{ success: boolean; message: InternalMessage }> {
+    const res = await fetch(`${API_BASE}/messages/${encodeURIComponent(messageId)}/read`, {
+      method: 'PATCH',
+      headers: authHeaders(),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || `Failed to mark message as read (${res.status})`);
+    }
+    return data;
   },
 
   // Risk Analysis

@@ -5,3 +5,4 @@ export * from './alertRepository.js';
 export * from './auditRepository.js';
 export * from './emailMetadataRepository.js';
 export * from './jiraRepository.js';
+export * from './internalMessageRepository.js';

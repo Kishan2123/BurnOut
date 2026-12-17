@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { getSupabaseBrowserClient } from '../services/supabaseBrowser.js';
 
-export type RealtimeTable = 'alerts' | 'risk_results' | 'anomaly_results';
+export type RealtimeTable = 'alerts' | 'risk_results' | 'anomaly_results' | 'internal_messages' | 'email_metadata';
 
 interface UseRealtimeOptions<T = any> {
   table: RealtimeTable;

@@ -93,8 +93,29 @@ authRouter.post('/login', async (req, res) => {
 });
 
 authRouter.get('/me', (req, res) => {
+  const authHeader = req.headers['authorization'];
+  const rawToken = authHeader && authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
+  if (rawToken) {
+    const cleanToken = rawToken.startsWith('demo_jwt_token_')
+      ? rawToken.slice('demo_jwt_token_'.length)
+      : rawToken;
+    try {
+      const decoded = jwt.verify(cleanToken, envConfig.jwtSecret) as { user?: User };
+      if (decoded?.user) {
+        return res.json({
+          user: decoded.user,
+          isDemoMode: envConfig.isDemoMode,
+        });
+      }
+    } catch {
+      // Fall through to currentUser
+    }
+  }
+
+  const token = jwt.sign({ user: currentUser }, envConfig.jwtSecret, { expiresIn: '7d' });
   res.json({
     user: currentUser,
+    token,
     isDemoMode: envConfig.isDemoMode,
   });
 });
@@ -129,7 +150,8 @@ authRouter.post('/demo-switch', async (req, res) => {
             department: dbUser.department,
             teamId: dbUser.team_id,
           };
-          return res.json({ success: true, user: currentUser });
+          const token = jwt.sign({ user: currentUser }, envConfig.jwtSecret, { expiresIn: '7d' });
+          return res.json({ success: true, user: currentUser, token });
         }
       }
     } catch (e: any) {
@@ -139,7 +161,8 @@ authRouter.post('/demo-switch', async (req, res) => {
 
   const targetUser = SEED_USERS.find((u) => u.role === normalizedRole) || SEED_USERS[0];
   currentUser = targetUser;
-  res.json({ success: true, user: currentUser });
+  const token = jwt.sign({ user: currentUser }, envConfig.jwtSecret, { expiresIn: '7d' });
+  res.json({ success: true, user: currentUser, token });
 });
 
 authRouter.post('/logout', (req, res) => {

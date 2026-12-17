@@ -1,8 +1,10 @@
 import { Router } from 'express';
 import { SEED_COMMUNICATION_ANALYTICS, SEED_TEAMS } from '../data/seedData.js';
-import { workActivityRepository, teamRepository, emailMetadataRepository } from '../repositories/index.js';
+import { teamRepository, emailMetadataRepository } from '../repositories/index.js';
 import { envConfig, isSupabaseConfigured } from '../config/supabase.js';
 import { workplaceDataService } from '../data/workplaceDataService.js';
+import { gmailPoller } from '../services/gmailPoller.js';
+import { gmailProvider } from '../integrations/gmailProvider.js';
 
 export const communicationRouter = Router();
 
@@ -39,154 +41,120 @@ function generateDefaultAfterHoursVelocityTrend(afterHoursPct: number) {
 }
 
 communicationRouter.get('/', async (req, res) => {
-  const { teamId } = req.query as { teamId?: string };
+  const { teamId, range } = req.query as { teamId?: string; range?: string };
   const isAllTeams = !teamId || teamId.toLowerCase() === 'all';
   const targetTeamId = isAllTeams ? 'all' : teamId;
 
-  // Live Mode with Supabase
-  if (!envConfig.isDemoMode && isSupabaseConfigured()) {
+  // LIVE MODE: Strictly real incoming Gmail metadata + Supabase (NEVER synthetic CSV or fake numbers)
+  if (!envConfig.isDemoMode) {
     try {
-      const dbMeetings = await workActivityRepository.getMeetings(isAllTeams ? undefined : targetTeamId);
-      const dbActivities = await workActivityRepository.getWorkActivity(isAllTeams ? undefined : targetTeamId);
-      const dbTeam = isAllTeams ? null : await teamRepository.getTeamById(targetTeamId);
+      const dbTeam = !isAllTeams && isSupabaseConfigured()
+        ? await teamRepository.getTeamById(targetTeamId).catch(() => null)
+        : null;
 
-      if (dbMeetings.length > 0 || dbActivities.length > 0) {
-        let totalEmailsWeekly = 642;
-        let afterHoursPct = 28;
-        let meetingCount = 32;
-        let totalMeetingHours = 21.5;
-        let avgDurationMinutes = 42;
-        let deltaAfterHours = 12;
+      // Retrieve actual received Gmail metadata events (newest first), honoring team & date filters
+      const receivedEmails = await emailMetadataRepository.getUnifiedLiveEmailEvents({
+        limit: 100,
+        teamId: targetTeamId,
+        range,
+      });
 
-        const liveEmailMetrics = await emailMetadataRepository.getAnalyticsMetrics();
+      const totalEmails = receivedEmails.length;
+      const afterHoursCount = receivedEmails.filter((e) => e.isAfterHours).length;
+      const workingHoursCount = totalEmails - afterHoursCount;
+      const afterHoursPct = totalEmails > 0 ? Math.round((afterHoursCount / totalEmails) * 100) : 0;
 
-        if (isAllTeams) {
-          // Aggregate across all teams in Supabase
-          const totalMeetingsSum = dbMeetings.reduce((acc, m) => acc + (m.meeting_count || 0), 0);
-          const totalHoursSum = dbMeetings.reduce((acc, m) => acc + Number(m.meeting_duration_hours || 0), 0);
-          const totalEmailsSum = dbActivities.reduce((acc, a) => acc + (a.communication_count || 0), 0);
-          const afterHoursSum = dbActivities.reduce((acc, a) => acc + Number(a.after_hours_activity || 0), 0);
-
-          const weeksCount = Math.max(1, new Set(dbActivities.map((a) => a.week)).size);
-          const teamsCount = Math.max(1, new Set(dbActivities.map((a) => a.team_id)).size);
-
-          meetingCount = Math.round(totalMeetingsSum / (weeksCount * teamsCount));
-          totalMeetingHours = Number((totalHoursSum / (weeksCount * teamsCount)).toFixed(1));
-          totalEmailsWeekly = liveEmailMetrics.isLive
-            ? liveEmailMetrics.totalEmails
-            : Math.round(totalEmailsSum / (weeksCount * teamsCount));
-          afterHoursPct = liveEmailMetrics.isLive
-            ? Math.round(liveEmailMetrics.afterHoursRatio)
-            : Math.round(afterHoursSum / Math.max(1, dbActivities.length));
-          deltaAfterHours = Math.round(afterHoursPct - 15);
-        } else {
-          const latestMtg = dbMeetings[dbMeetings.length - 1] || {
-            meeting_count: 32,
-            meeting_duration_hours: 22.5,
-            avg_meeting_duration_minutes: 50.0,
-          };
-          const latestAct = dbActivities[dbActivities.length - 1] || {
-            communication_count: 642,
-            after_hours_activity: 28.0,
-          };
-
-          totalEmailsWeekly = liveEmailMetrics.isLive
-            ? liveEmailMetrics.totalEmails
-            : (latestAct.communication_count || 642);
-          afterHoursPct = liveEmailMetrics.isLive
-            ? Math.round(liveEmailMetrics.afterHoursRatio)
-            : Math.round(Number(latestAct.after_hours_activity || 28));
-          meetingCount = latestMtg.meeting_count || 32;
-          totalMeetingHours = Number(latestMtg.meeting_duration_hours || 21.5);
-          avgDurationMinutes = Math.round(Number(latestMtg.avg_meeting_duration_minutes || 42));
-
-          const baselineMtg = dbMeetings[0] || latestMtg;
-          const baselineAfterHours = Number(dbActivities[0]?.after_hours_activity || 14);
-          deltaAfterHours = Math.round(afterHoursPct - baselineAfterHours);
-        }
-
-        const backToBackCount = Math.round(meetingCount * 0.28);
-        const meetingLoadIndex = Math.min(100, Math.round((totalMeetingHours / 40) * 100 + (meetingCount / 40) * 35));
-
-        // Generate weekly meeting trends from dbMeetings or calculated
-        const weeklyMeetingTrend = generateDefaultWeeklyMeetingTrend(totalMeetingHours, meetingCount);
-        const afterHoursVelocityTrend = generateDefaultAfterHoursVelocityTrend(afterHoursPct);
-
-        const baselineMeetingHours = isAllTeams ? 16 : Number(dbMeetings[0]?.meeting_duration_hours || 16);
-
-        return res.json({
-          teamId: targetTeamId,
-          teamName: isAllTeams ? 'All Teams (Organization-Wide Telemetry)' : (dbTeam ? dbTeam.name : 'Team Overview'),
-          emailVolume: {
-            totalEmailsWeekly,
-            afterHoursEmailPercent: afterHoursPct,
-            afterHoursDeltaVsBaseline: deltaAfterHours,
-            avgResponseLatencyHours: 1.4,
-          },
-          meetings: {
-            meetingsPerWeek: meetingCount,
-            totalMeetingHours,
-            avgDurationMinutes,
-            backToBackCount,
-            meetingLoadIndex,
-          },
-          meetingMetrics: {
-            weeklyMeetingCount: meetingCount,
-            totalWeeklyMeetingHours: totalMeetingHours,
-            avgMeetingDurationMinutes: avgDurationMinutes,
-            meetingHoursDeltaVsBaseline: Number((totalMeetingHours - baselineMeetingHours).toFixed(1)),
-            meetingLoadIndex,
-          },
-          weeklyMeetingTrend,
-          afterHoursVelocityTrend,
-          patternFinding: {
-            summary: `After-hours email activity increased by ${deltaAfterHours}% compared to the 3-month baseline. Average response latency during evening hours is 1.4 hours, signaling implicit pressure to reply.`,
-            riskCategory: deltaAfterHours > 10 ? 'Work-Recovery Risk' : 'Normal Cadence',
-            severity: deltaAfterHours > 15 ? 'HIGH' : deltaAfterHours > 8 ? 'MODERATE' : 'LOW',
-          },
-          channelActivityDistribution: [
-            { channel: 'Daily Sync & Status', weeklyHours: Number((totalMeetingHours * 0.35).toFixed(1)), count: Math.round(meetingCount * 0.4) },
-            { channel: 'Cross-Team Architecture', weeklyHours: Number((totalMeetingHours * 0.3).toFixed(1)), count: Math.round(meetingCount * 0.25) },
-            { channel: 'Client & Stakeholder Reviews', weeklyHours: Number((totalMeetingHours * 0.2).toFixed(1)), count: Math.round(meetingCount * 0.2) },
-            { channel: '1:1 Mentorship & Touchpoints', weeklyHours: Number((totalMeetingHours * 0.15).toFixed(1)), count: Math.round(meetingCount * 0.15) },
-          ],
-          responseLatencyByTimeOfDay: [
-            { timeBlock: '09:00 - 12:00 (Morning Focus)', avgLatencyMinutes: 24, volumePercent: 35 },
-            { timeBlock: '12:00 - 14:00 (Mid-Day)', avgLatencyMinutes: 45, volumePercent: 18 },
-            { timeBlock: '14:00 - 18:00 (Afternoon Sprints)', avgLatencyMinutes: 30, volumePercent: 32 },
-            { timeBlock: '18:00 - 23:00 (Evening After-Hours)', avgLatencyMinutes: 84, volumePercent: afterHoursPct },
-          ],
-          integrations: [
-            {
-              name: 'Microsoft Outlook',
-              status: process.env.MICROSOFT_CLIENT_ID ? 'Connected' : 'Not Connected',
-              type: 'Email Metadata (Timestamp & Volume Only)',
-            },
-            {
-              name: 'Microsoft Teams',
-              status: process.env.MICROSOFT_CLIENT_ID ? 'Connected' : 'Not Connected',
-              type: 'Call Duration & Presence Schedule Metadata',
-            },
-          ],
-          metadataPrivacyDeclaration: {
-            strictExclusion: [
-              'Email subject lines and body contents',
-              'Private 1:1 and channel Teams chats',
-              'Audio/video meeting recordings and transcripts',
-              'Personal recipient addresses',
-            ],
-            complianceStandard: 'ISO/IEC 27701 & Differential Privacy (ε=0.5)',
-          },
-          isLiveMode: true,
-          dataSource: 'Supabase PostgreSQL (Database Data)',
-        });
+      // Group real received emails by calendar date (oldest -> newest) for truthful trend chart
+      const byDateMap = new Map<string, { total: number; afterHours: number }>();
+      for (const ev of [...receivedEmails].reverse()) {
+        const d = new Date(ev.receivedAt);
+        if (Number.isNaN(d.getTime())) continue;
+        const label = d.toLocaleDateString('en-CA'); // YYYY-MM-DD
+        const cur = byDateMap.get(label) || { total: 0, afterHours: 0 };
+        cur.total += 1;
+        if (ev.isAfterHours) cur.afterHours += 1;
+        byDateMap.set(label, cur);
       }
+
+      const afterHoursVelocityTrend =
+        byDateMap.size >= 2
+          ? Array.from(byDateMap.entries()).map(([dateLabel, counts]) => {
+              const afterPct = Math.round((counts.afterHours / counts.total) * 100);
+              return {
+                week: dateLabel,
+                normalVolume: 100 - afterPct,
+                afterHoursVolume: afterPct,
+                totalEvents: counts.total,
+              };
+            })
+          : [];
+
+      const pollerStatus = gmailPoller.getStatus();
+      const gmailStatus = gmailProvider.getStatus();
+
+      return res.json({
+        teamId: targetTeamId,
+        teamName: isAllTeams
+          ? 'All Teams (Organization-Wide Telemetry)'
+          : dbTeam
+          ? dbTeam.name
+          : targetTeamId,
+        range: range || 'All Time',
+        emailVolume: {
+          totalEmailsWeekly: totalEmails,
+          totalEmails,
+          workingHoursCount,
+          afterHoursCount,
+          afterHoursEmailPercent: afterHoursPct,
+          afterHoursDeltaVsBaseline: 0,
+          avgResponseLatencyHours: 0,
+        },
+        receivedEmails,
+        meetings: null,
+        weeklyMeetingTrend: [],
+        afterHoursVelocityTrend,
+        poller: {
+          isRunning: pollerStatus.isRunning,
+          intervalSeconds: pollerStatus.intervalMs / 1000,
+          isGmailConnected: gmailStatus.connected,
+          status: gmailStatus.status,
+          statusNote: gmailStatus.statusNote,
+          lastPollTimestamp: pollerStatus.lastPollTimestamp,
+          lastPollStatus: pollerStatus.lastPollStatus,
+          monitoredMailbox: pollerStatus.monitoredMailbox,
+          monitoredEmployeeEmail: pollerStatus.monitoredEmployeeEmail,
+        },
+        integrations: [
+          {
+            name: 'Google Gmail (Metadata API)',
+            status: gmailStatus.connected ? 'Connected' : gmailStatus.status,
+            type: 'Read-Only Header & Timestamp Metadata (Zero Body Inspection)',
+          },
+        ],
+        metadataPrivacyDeclaration: {
+          strictExclusion: [
+            'Email body contents and message text',
+            'Email attachments and embedded files',
+            'Private 1:1 and channel chat content',
+            'Audio/video meeting recordings and transcripts',
+          ],
+          complianceStandard: 'Privacy-First Metadata-Only Architecture (gmail.readonly headers)',
+        },
+        isLiveMode: true,
+        dataSource: gmailStatus.connected
+          ? 'Live Gmail Metadata API + Supabase PostgreSQL'
+          : 'Supabase PostgreSQL (Live Gmail Metadata Records)',
+      });
     } catch (err: any) {
-      console.warn('[CommunicationRoutes] Live query error:', err.message);
+      console.error('[CommunicationRoutes] Live query error:', err.message);
+      return res.status(500).json({
+        error: `Communication telemetry retrieval failed in LIVE MODE: ${err.message}`,
+        isLiveMode: true,
+      });
     }
   }
 
-  // Demo Mode: calculate from workplaceData.csv
+  // Demo Mode ONLY (DEMO_MODE=true): calculate from workplaceData.csv
   const records = workplaceDataService.filterRecords(targetTeamId);
   const team = SEED_TEAMS.find((t) => t.id === targetTeamId) || SEED_TEAMS[0];
 

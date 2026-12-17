@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { teamRepository } from '../repositories/index.js';
 import { envConfig, isSupabaseConfigured } from '../config/supabase.js';
+import { jiraProvider } from '../integrations/jiraProvider.js';
 
 export const employeeRouter = Router();
 
@@ -31,6 +32,7 @@ employeeRouter.get('/', async (req, res) => {
 
       // If explicit employees table has 0 rows due to RLS, derive dynamically from Supabase teams table
       const dbTeams = await teamRepository.getAllTeams(department);
+      const resolvedJiraAccount = jiraProvider.getAuthenticatedAccount();
       const cohortEmployees: any[] = [];
       dbTeams.forEach((team) => {
         if (teamId && teamId.toLowerCase() !== 'all' && team.id.toLowerCase() !== teamId.toLowerCase()) {
@@ -38,21 +40,25 @@ employeeRouter.get('/', async (req, res) => {
         }
         for (let i = 1; i <= team.member_count; i++) {
           const isLead = i === 1;
-          const email = isLead && team.id === 'team_eng' ? (process.env.DEMO_EMPLOYEE_EMAIL || 'teamleader@gmail.com') :
-            isLead && team.id === 'team_prod' ? 'manager@gmail.com' :
-            isLead && team.id === 'team_hrops' ? 'hremail@gmail.com' : undefined;
-          const jiraAccountId = isLead ? `jira_${team.id.replace('team_', '')}_lead` : undefined;
-          const name = isLead ? (team.lead_name || 'Team Lead') : `Team Member ${i}`;
+          const isEmp001 = isLead && team.id === 'team_eng';
+          const email = isEmp001
+            ? (process.env.DEMO_EMPLOYEE_EMAIL || process.env.JIRA_EMAIL || 'kishanmnaidu2005@gmail.com')
+            : isLead && team.id === 'team_prod' ? 'manager@gmail.com'
+            : isLead && team.id === 'team_hrops' ? 'hremail@gmail.com' : undefined;
+          const jiraAccountId = isEmp001 ? resolvedJiraAccount?.accountId : undefined;
+          const name = isEmp001
+            ? (resolvedJiraAccount?.displayName || 'Kishan M Naidu')
+            : isLead ? (team.lead_name || 'Team Lead') : `Team Member ${i}`;
 
           cohortEmployees.push({
-            id: `emp_${team.id}_${String(i).padStart(3, '0')}`,
-            employee_code: `EMP-SB-${team.id.replace('team_', '').toUpperCase()}-${String(i).padStart(3, '0')}`,
+            id: isEmp001 ? 'EMP001' : `emp_${team.id}_${String(i).padStart(3, '0')}`,
+            employee_code: isEmp001 ? 'EMP001' : `EMP-SB-${team.id.replace('team_', '').toUpperCase()}-${String(i).padStart(3, '0')}`,
             name,
             email,
             jira_account_id: jiraAccountId,
             team_id: team.id,
             department: team.department,
-            pseudonym_id: `cohort_${team.id.replace('team_', '')}_${String(i).padStart(2, '0')}`,
+            pseudonym_id: isEmp001 ? 'EMP001' : `cohort_${team.id.replace('team_', '')}_${String(i).padStart(2, '0')}`,
             is_active: true,
           });
         }

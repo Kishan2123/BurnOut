@@ -11,8 +11,10 @@ import {
   Mail,
   ArrowLeft,
   FileText,
+  Printer,
 } from 'lucide-react';
 import { RiskBadge } from '../components/common/RiskBadge.js';
+import { JiraTaskDetailsTable } from '../components/common/JiraTaskDetailsTable.js';
 import { api } from '../services/api.js';
 import { useFilters } from '../context/FilterContext.js';
 import { RiskAnalysisResult } from '../types/index.js';
@@ -95,6 +97,27 @@ export const RiskAnalysisPage: React.FC<RiskAnalysisPageProps> = ({ reportId, on
             Unsupervised anomaly detection with explainable feature attribution.
           </p>
         </div>
+
+        {isEmailReport && result.reportId && (
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              onClick={() => window.open(api.getReportHtmlUrl(result.reportId!), '_blank')}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-semibold rounded-lg shadow-2xs transition-colors"
+              title="Open standalone executive report"
+            >
+              <FileText className="w-3.5 h-3.5 text-indigo-600" />
+              <span>View Export Report</span>
+            </button>
+            <button
+              onClick={() => window.open(`${api.getReportHtmlUrl(result.reportId!)}?autoprint=1`, '_blank')}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-lg shadow-xs transition-colors"
+              title="Export standalone PDF / Print report"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              <span>Export PDF / Print</span>
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Print-only header */}
@@ -159,8 +182,10 @@ export const RiskAnalysisPage: React.FC<RiskAnalysisPageProps> = ({ reportId, on
           {/* Jira Summary */}
           {result.jiraSummary && (
             <div className="mt-4 pt-4 border-t border-slate-100">
-              <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Jira Cloud (KAN) — Real Task Data</span>
-              <div className="flex items-center gap-4 mt-2 flex-wrap">
+              <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">
+                Jira Cloud ({result.jiraSummary.projectKey || 'KAN'}) — Real Task Data
+              </span>
+              <div className="flex items-center gap-3 mt-2 flex-wrap">
                 <span className="text-xs bg-slate-100 px-2.5 py-1 rounded font-mono">
                   Total: {result.jiraSummary.totalIssues}
                 </span>
@@ -168,9 +193,12 @@ export const RiskAnalysisPage: React.FC<RiskAnalysisPageProps> = ({ reportId, on
                   Open: {result.jiraSummary.openIssues}
                 </span>
                 <span className="text-xs bg-slate-100 px-2.5 py-1 rounded font-mono">
+                  Completed: {result.jiraSummary.completedIssues ?? Math.max(0, result.jiraSummary.totalIssues - result.jiraSummary.openIssues)}
+                </span>
+                <span className="text-xs bg-rose-50 text-rose-800 border border-rose-200/80 px-2.5 py-1 rounded font-mono">
                   Overdue: {result.jiraSummary.overdueIssues}
                 </span>
-                <span className="text-xs bg-slate-100 px-2.5 py-1 rounded font-mono">
+                <span className="text-xs bg-amber-50 text-amber-800 border border-amber-200/80 px-2.5 py-1 rounded font-mono">
                   Due Soon: {result.jiraSummary.dueSoonIssues}
                 </span>
                 <span className="text-xs bg-slate-100 px-2.5 py-1 rounded font-mono">
@@ -180,6 +208,17 @@ export const RiskAnalysisPage: React.FC<RiskAnalysisPageProps> = ({ reportId, on
             </div>
           )}
         </div>
+      )}
+
+      {/* Jira Workload — Assigned Task Details (immediately after Jira summary, before What Changed?) */}
+      {isEmailReport && (
+        <JiraTaskDetailsTable
+          tasks={result.jiraTasks}
+          scope={result.jiraTaskScope}
+          dueSoonWindowDays={result.jiraDueSoonWindowDays}
+          unavailableReason={result.jiraUnavailableReason}
+          projectKey={result.jiraSummary?.projectKey || 'KAN'}
+        />
       )}
 
       {/* Non-email-report: Team-Level Summary */}

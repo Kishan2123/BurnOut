@@ -17,6 +17,19 @@ export interface LiveFeatureVectorResult {
     communicationVelocityDelta: number;
     sentimentIndicator: number;
   };
+  jiraWorkload?: {
+    hasData: boolean;
+    mappedEmployeeId?: string;
+    mappedAccountId?: string;
+    totalAssigned: number;
+    openTasks: number;
+    totalCompleted: number;
+    overdueTasks: number;
+    dueSoonTasks: number;
+    completionRate: number;
+    deadlinePressure: number;
+    cycleTimeDays: number;
+  };
 }
 
 export const LIVE_FEATURE_NAMES = [
@@ -53,15 +66,18 @@ export async function computeLiveFeaturesForEmployee(employeeId?: string, teamId
     explanations.push(`Gmail telemetry: ${emailMetrics.totalEmails} total messages processed; ${emailMetrics.afterHoursRatio}% received outside standard hours.`);
   }
 
-  // 2. Jira Workload & Deadlines
+  // 2. Jira Workload & Deadlines (mapped by employeeId / resolved Jira accountId)
   const jiraMetrics = await jiraRepository.getAnalyticsMetrics(employeeId);
+  const mappedAccountId = jiraRepository.getAccountIdForEmployee(employeeId);
   const deadlineConcentration = jiraMetrics.deadlinePressure;
   const totalTasks = jiraMetrics.totalAssigned;
 
   if (!jiraMetrics.hasData) {
     missingSources.push('Jira Cloud (No task telemetry logged)');
   } else {
-    explanations.push(`Jira telemetry: ${totalTasks} assigned tasks; ${jiraMetrics.overdueTasks} overdue; deadline concentration at ${deadlineConcentration}%.`);
+    explanations.push(
+      `Jira telemetry${employeeId ? ` (${employeeId}${mappedAccountId ? ` -> ${mappedAccountId}` : ''})` : ''}: ${totalTasks} assigned, ${jiraMetrics.openTasks} open, ${jiraMetrics.totalCompleted} completed, ${jiraMetrics.overdueTasks} overdue, ${jiraMetrics.dueSoonTasks} due soon; deadline pressure at ${deadlineConcentration}%.`
+    );
   }
 
   // 3. Baseline Comparison & Meetings from Database (if available)
@@ -82,9 +98,21 @@ export async function computeLiveFeaturesForEmployee(employeeId?: string, teamId
     // Database query notice
   }
 
-  // Calculate workload change vs 40h standard baseline
+  // Calculate workload change vs baseline (combining real Jira open task load + after-hours extension)
+  const baselineOpenTasks = 5;
+  const taskWorkloadDeltaPct = jiraMetrics.hasData
+    ? ((jiraMetrics.openTasks - baselineOpenTasks) / baselineOpenTasks) * 100
+    : 0;
   const estimatedHours = 40.0 + (afterHoursRatio > 0 ? (afterHoursRatio / 100) * 15.0 : 0);
-  const workloadDeviationPercent = Number((((estimatedHours - baselineWorkHours) / baselineWorkHours) * 100).toFixed(1));
+  const hoursDeltaPct = ((estimatedHours - baselineWorkHours) / baselineWorkHours) * 100;
+  const workloadDeviationPercent = Number(
+    (jiraMetrics.hasData && afterHoursRatio > 0
+      ? (taskWorkloadDeltaPct + hoursDeltaPct) / 2
+      : jiraMetrics.hasData
+      ? taskWorkloadDeltaPct
+      : hoursDeltaPct
+    ).toFixed(1)
+  );
 
   // Velocity delta calculation
   const communicationVelocityDelta = communicationVelocity > 0 ? Number((communicationVelocity * 2.5).toFixed(1)) : 0;
@@ -117,6 +145,19 @@ export async function computeLiveFeaturesForEmployee(employeeId?: string, teamId
       deadlineConcentrationRatio: deadlineConcentration,
       communicationVelocityDelta,
       sentimentIndicator,
+    },
+    jiraWorkload: {
+      hasData: jiraMetrics.hasData,
+      mappedEmployeeId: employeeId,
+      mappedAccountId,
+      totalAssigned: jiraMetrics.totalAssigned,
+      openTasks: jiraMetrics.openTasks,
+      totalCompleted: jiraMetrics.totalCompleted,
+      overdueTasks: jiraMetrics.overdueTasks,
+      dueSoonTasks: jiraMetrics.dueSoonTasks,
+      completionRate: jiraMetrics.completionRate,
+      deadlinePressure: jiraMetrics.deadlinePressure,
+      cycleTimeDays: jiraMetrics.cycleTimeDays,
     },
   };
 }

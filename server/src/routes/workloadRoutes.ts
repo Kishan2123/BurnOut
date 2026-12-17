@@ -3,6 +3,7 @@ import { workActivityRepository, teamRepository, DatabaseTeam, jiraRepository } 
 import { envConfig, isSupabaseConfigured } from '../config/supabase.js';
 import { SEED_TEAMS } from '../data/seedData.js';
 import { workplaceDataService } from '../data/workplaceDataService.js';
+import { jiraProvider } from '../integrations/jiraProvider.js';
 
 export const workloadRouter = Router();
 
@@ -79,55 +80,124 @@ function getTeamProjectSplit(team: DatabaseTeam | null, openTasks: number) {
 }
 
 async function handleWorkloadRequest(targetTeamId: string, res: any) {
-  // Live / Database Mode with Supabase
-  if (!envConfig.isDemoMode && isSupabaseConfigured()) {
+  // Live / Database Mode (Supabase + Jira Cloud — NEVER falls back to synthetic CSV)
+  if (!envConfig.isDemoMode) {
     try {
-      const dbTasks = await workActivityRepository.getTasks(targetTeamId);
-      const dbActivities = await workActivityRepository.getWorkActivity(targetTeamId);
-      const dbTeam = await teamRepository.getTeamById(targetTeamId);
+      if (jiraProvider.isConfigured() && !jiraProvider.isConnected()) {
+        try {
+          await jiraProvider.syncLiveIssues();
+        } catch (jiraSyncErr: any) {
+          console.warn('[WorkloadRoutes] Jira live sync notice:', jiraSyncErr.message);
+        }
+      }
 
-      if (dbTasks.length > 0 || dbActivities.length > 0) {
+      const jiraStatus = jiraProvider.getStatus();
+      const jiraMetrics = await jiraRepository.getAnalyticsMetrics();
+
+      let dbTasks: any[] = [];
+      let dbActivities: any[] = [];
+      let dbTeam: DatabaseTeam | null = null;
+      let supabaseError: string | null = null;
+
+      if (isSupabaseConfigured()) {
+        try {
+          dbTasks = await workActivityRepository.getTasks(targetTeamId);
+          dbActivities = await workActivityRepository.getWorkActivity(targetTeamId);
+          dbTeam = await teamRepository.getTeamById(targetTeamId);
+        } catch (dbErr: any) {
+          supabaseError = dbErr.message;
+          console.warn('[WorkloadRoutes] Supabase query notice:', dbErr.message);
+        }
+      }
+
+      if (jiraMetrics.hasData || dbTasks.length > 0 || dbActivities.length > 0) {
         const latestTask = dbTasks[dbTasks.length - 1] || dbTasks[0];
         const latestAct = dbActivities[dbActivities.length - 1] || dbActivities[0];
-        const jiraMetrics = await jiraRepository.getAnalyticsMetrics();
         const openTasks = jiraMetrics.hasData
           ? jiraMetrics.openTasks
-          : Number(latestTask?.open_tasks ?? (dbTeam?.open_tasks ?? 23));
+          : Number(latestTask?.open_tasks ?? dbTeam?.open_tasks ?? 0);
         const completedTasks = jiraMetrics.hasData
           ? jiraMetrics.totalCompleted
-          : Number(latestTask?.tasks_completed ?? (dbTeam?.completed_tasks ?? 40));
+          : Number(latestTask?.tasks_completed ?? dbTeam?.completed_tasks ?? 0);
         const tasksAssigned = jiraMetrics.hasData
           ? jiraMetrics.totalAssigned
-          : Number(latestTask?.tasks_assigned ?? (openTasks + completedTasks));
+          : Number(latestTask?.tasks_assigned ?? openTasks + completedTasks);
         const avgCycleTimeDays = jiraMetrics.hasData
           ? jiraMetrics.cycleTimeDays
-          : Number(latestTask?.cycle_time_days ? Number(latestTask.cycle_time_days).toFixed(1) : '4.4');
+          : Number(latestTask?.cycle_time_days ? Number(latestTask.cycle_time_days).toFixed(1) : 0);
 
         const deadlinePressureScore = jiraMetrics.hasData
           ? Math.round(jiraMetrics.deadlinePressure)
-          : Math.round(Number(latestAct?.deadline_pressure ?? 86));
-        const afterHoursPct = Math.round(Number(latestAct?.after_hours_activity ?? (dbTeam ? Number(dbTeam.after_hours_percent) : 31)));
-        const workHours = Number(latestAct?.work_hours ?? 44);
+          : Math.round(Number(latestAct?.deadline_pressure ?? 0));
+        const afterHoursPct = Math.round(Number(latestAct?.after_hours_activity ?? (dbTeam ? Number(dbTeam.after_hours_percent) : 0)));
+        const workHours = Number(latestAct?.work_hours ?? 0);
 
         const overdueTasks = jiraMetrics.hasData
           ? jiraMetrics.overdueTasks
-          : Math.max(1, Math.round(openTasks * (deadlinePressureScore / 250)));
+          : 0;
         const dueThisWeek = jiraMetrics.hasData
           ? jiraMetrics.dueSoonTasks
-          : Math.max(1, Math.round(openTasks * 0.55));
-        const highPriorityDue = Math.max(1, Math.round(openTasks * (deadlinePressureScore / 200)));
+          : 0;
+        const jiraIssues = jiraMetrics.hasData ? await jiraRepository.getIssues() : [];
+        const highPriorityDue = jiraMetrics.hasData
+          ? jiraIssues.filter((i) => {
+              const isDone =
+                i.status_category?.toLowerCase() === 'done' ||
+                ['done', 'closed', 'resolved'].includes((i.status || '').toLowerCase());
+              return !isDone && ['highest', 'high', 'critical'].includes((i.priority || '').toLowerCase());
+            }).length
+          : 0;
 
-        const byProject = getTeamProjectSplit(dbTeam, openTasks);
-        const byCategory = [
-          { name: 'Features', value: Math.max(1, Math.round(openTasks * 0.5)), color: '#3b82f6' },
-          { name: 'Bug Fixes', value: Math.max(1, Math.round(openTasks * 0.3)), color: '#ef4444' },
-          { name: 'Tech Debt', value: Math.max(1, openTasks - Math.round(openTasks * 0.5) - Math.round(openTasks * 0.3)), color: '#10b981' },
-        ];
-        const byPriority = [
-          { name: 'Critical (P0)', value: highPriorityDue, color: '#ef4444' },
-          { name: 'High (P1)', value: Math.max(1, Math.round(openTasks * 0.45)), color: '#f97316' },
-          { name: 'Medium (P2)', value: Math.max(1, openTasks - highPriorityDue - Math.round(openTasks * 0.45)), color: '#eab308' },
-        ];
+        const byProject = jiraMetrics.hasData
+          ? [
+              {
+                name: `${jiraStatus.projectKey || 'KAN'}: ${jiraStatus.projectName || 'Jira Project'}`,
+                value: openTasks,
+                color: '#3b82f6',
+              },
+            ]
+          : getTeamProjectSplit(dbTeam, openTasks);
+
+        const statusCounts: Record<string, number> = {};
+        if (jiraMetrics.hasData) {
+          for (const issue of jiraIssues) {
+            const st = issue.status || 'Open';
+            statusCounts[st] = (statusCounts[st] || 0) + 1;
+          }
+        }
+        const byCategory = jiraMetrics.hasData
+          ? Object.entries(statusCounts).map(([name, value], idx) => ({
+              name,
+              value,
+              color: ['#3b82f6', '#f59e0b', '#10b981', '#6366f1'][idx % 4],
+            }))
+          : [];
+
+        const priorityCounts: Record<string, number> = {};
+        if (jiraMetrics.hasData) {
+          for (const issue of jiraIssues) {
+            const pr = issue.priority || 'Medium';
+            priorityCounts[pr] = (priorityCounts[pr] || 0) + 1;
+          }
+        }
+        const byPriority = jiraMetrics.hasData
+          ? Object.entries(priorityCounts).map(([name, value]) => ({
+              name,
+              value,
+              color:
+                name.toLowerCase() === 'highest'
+                  ? '#ef4444'
+                  : name.toLowerCase() === 'high'
+                  ? '#f97316'
+                  : '#eab308',
+            }))
+          : [];
+
+        const dataSourceLabel = jiraMetrics.hasData
+          ? supabaseError
+            ? `Jira Cloud (${jiraStatus.projectKey || 'KAN'}) — Live Mode (Supabase unavailable)`
+            : `Jira Cloud (${jiraStatus.projectKey || 'KAN'}) + Supabase PostgreSQL (Live Mode)`
+          : 'Supabase PostgreSQL (Database Data)';
 
         return res.json({
           teamId: targetTeamId,
@@ -144,7 +214,7 @@ async function handleWorkloadRequest(targetTeamId: string, res: any) {
             dueThisWeek,
             overdue: overdueTasks,
             highPriorityDue,
-            deadlineConcentrationRatio: Number((Math.min(95, deadlinePressureScore) / 100).toFixed(2)),
+            deadlineConcentrationRatio: Number((Math.min(100, deadlinePressureScore) / 100).toFixed(2)),
           },
           workHourBreakdown: {
             normalHoursPercent: Math.max(0, 100 - afterHoursPct),
@@ -154,17 +224,17 @@ async function handleWorkloadRequest(targetTeamId: string, res: any) {
           byProject,
           byCategory,
           byPriority,
-          hourlyHeatmap: generateDeterministicHeatmap(workHours, afterHoursPct),
+          hourlyHeatmap: workHours > 0 ? generateDeterministicHeatmap(workHours, afterHoursPct) : [],
           integrationsActive: [
             {
               name: 'Jira Software',
-              status: 'Connected',
-              lastSync: 'Synced',
+              status: jiraStatus.connected ? 'Connected' : jiraStatus.status,
+              lastSync: jiraStatus.lastSyncAt || null,
             },
             {
               name: 'GitHub Enterprise',
-              status: 'Connected',
-              lastSync: 'Synced',
+              status: process.env.GITHUB_TOKEN ? 'Connected' : 'Not Connected',
+              lastSync: null,
             },
             {
               name: 'Azure DevOps',
@@ -175,15 +245,43 @@ async function handleWorkloadRequest(targetTeamId: string, res: any) {
           privacyNotice:
             'Task analytics evaluate aggregate sprint velocity and cycle timing. Personal employee tracking and surveillance ratings are strictly excluded.',
           isLiveMode: true,
-          dataSource: 'Supabase PostgreSQL (Database Data)',
+          dataSource: dataSourceLabel,
         });
       }
+
+      if (supabaseError) {
+        return res.status(500).json({
+          error: `Database query failed in LIVE MODE: ${supabaseError}`,
+          isLiveMode: true,
+        });
+      }
+
+      // If in live mode but no tasks or activities found
+      return res.json({
+        teamId: targetTeamId,
+        teamName: dbTeam ? dbTeam.name : 'Core Engineering',
+        summary: { openTasks: 0, completedTasks: 0, overdueTasks: 0, tasksAssigned: 0, avgCycleTimeDays: 0, deadlinePressureScore: 0 },
+        deadlinePressure: { dueThisWeek: 0, overdue: 0, highPriorityDue: 0, deadlineConcentrationRatio: 0 },
+        workHourBreakdown: { normalHoursPercent: 100, afterHoursPercent: 0, weekendPercent: 0 },
+        byProject: [],
+        byCategory: [],
+        byPriority: [],
+        hourlyHeatmap: [],
+        integrationsActive: [],
+        privacyNotice: 'Task analytics evaluate aggregate sprint velocity and cycle timing. Personal employee tracking and surveillance ratings are strictly excluded.',
+        isLiveMode: true,
+        dataSource: 'Supabase PostgreSQL (Live Mode - Insufficient Activity)',
+      });
     } catch (err: any) {
-      console.warn('[WorkloadRoutes] Live query error, falling back to workplaceData:', err.message);
+      console.error('[WorkloadRoutes] Live query error:', err.message);
+      return res.status(500).json({
+        error: `Database query failed in LIVE MODE: ${err.message}`,
+        isLiveMode: true,
+      });
     }
   }
 
-  // Demo Mode or Database Fallback
+  // Demo Mode ONLY (DEMO_MODE=true)
   const team = SEED_TEAMS.find((t) => t.id === targetTeamId) || SEED_TEAMS[0];
   const records = workplaceDataService.filterRecords(targetTeamId);
 

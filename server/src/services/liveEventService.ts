@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import { GmailEmailMetadata } from '../integrations/gmailProvider.js';
 import { jiraProvider } from '../integrations/jiraProvider.js';
+import { JiraTaskDetail, JIRA_DUE_SOON_DAYS } from '../repositories/jiraRepository.js';
 import { IsolationForest } from '../analytics/isolationForest.js';
 import { getSupabaseAdminClient, isSupabaseConfigured } from '../config/supabase.js';
 import { alertRepository } from '../repositories/alertRepository.js';
@@ -36,10 +37,18 @@ export interface EmailReportEvent {
   jiraSummary: {
     totalIssues: number;
     openIssues: number;
+    completedIssues?: number;
     overdueIssues: number;
     dueSoonIssues: number;
     completionRate: number;
+    deadlinePressure?: number;
+    jiraAccountId?: string;
+    projectKey?: string;
   };
+  jiraTasks?: JiraTaskDetail[];
+  jiraTaskScope?: string;
+  jiraDueSoonWindowDays?: number;
+  jiraUnavailableReason?: string | null;
   dataSources: string[];
   privacyNotice: string;
   createdAt: string;
@@ -158,7 +167,7 @@ class LiveEventService {
     this.processedMessageIds.add(messageId);
     console.log(`[LiveEventPipeline] Processing new email event: "${email.subject}" from ${email.sender_email}`);
 
-    // 1. Fetch real Jira data for employee / project KAN
+    // 1. Fetch real Jira data snapshot for employee EMP001 / project KAN (single consistent snapshot)
     let jiraMetrics = {
       totalIssues: 0,
       openIssues: 0,
@@ -168,40 +177,52 @@ class LiveEventService {
       completionRate: 0,
       deadlinePressure: 0,
       cycleTimeDays: 0,
+      hasData: false,
     };
+    let mappedJiraAccountId: string | undefined;
+    let jiraTasks: JiraTaskDetail[] = [];
+    let jiraTaskScope = `Assigned to EMP001 in Project ${jiraProvider.getProjectKey()}`;
+    let jiraDueSoonWindowDays = JIRA_DUE_SOON_DAYS;
+    let jiraUnavailableReason: string | null = null;
 
     try {
-      if (jiraProvider.isConfigured()) {
-        await jiraProvider.syncLiveIssues();
-        const metrics = await jiraProvider.getWorkloadMetrics();
-        jiraMetrics = {
-          totalIssues: metrics.totalIssues,
-          openIssues: metrics.openIssues,
-          completedIssues: metrics.completedIssues,
-          overdueIssues: metrics.overdueIssues,
-          dueSoonIssues: metrics.dueSoonIssues,
-          completionRate: metrics.completionRate,
-          deadlinePressure: metrics.deadlinePressure,
-          cycleTimeDays: metrics.cycleTimeDays,
-        };
-      }
+      const snapshot = await jiraProvider.getEmployeeTaskSnapshot('EMP001', true);
+      mappedJiraAccountId = snapshot.mappedAccountId || undefined;
+      jiraTasks = snapshot.tasks;
+      jiraTaskScope = snapshot.scope;
+      jiraDueSoonWindowDays = snapshot.dueSoonWindowDays;
+      jiraUnavailableReason = snapshot.unavailableReason;
+      jiraMetrics = {
+        totalIssues: snapshot.metrics.totalIssues,
+        openIssues: snapshot.metrics.openIssues,
+        completedIssues: snapshot.metrics.completedIssues,
+        overdueIssues: snapshot.metrics.overdueIssues,
+        dueSoonIssues: snapshot.metrics.dueSoonIssues,
+        completionRate: snapshot.metrics.completionRate,
+        deadlinePressure: snapshot.metrics.deadlinePressure,
+        cycleTimeDays: snapshot.metrics.cycleTimeDays,
+        hasData: snapshot.metrics.dataSufficiency === 'SUFFICIENT_DATA',
+      };
     } catch (jErr: any) {
+      jiraUnavailableReason = `Jira task retrieval unavailable: ${jErr.message}`;
       console.warn('[LiveEventPipeline] Jira sync warning:', jErr.message);
     }
 
-    // 2. Feature Engineering
-    // Baseline for single engineer: 4 open tasks, 0 after-hours, 10% deadline pressure
+    // 2. Feature Engineering (strictly derived from real live Jira & Gmail signals)
     const baselineTasks = 5;
-    const currentTasks = jiraMetrics.openIssues || jiraMetrics.totalIssues || 6;
-    const workloadDeviationPercent = Number(
-      (((currentTasks - baselineTasks) / baselineTasks) * 100).toFixed(1)
-    );
+    const currentTasks = jiraMetrics.openIssues;
+    const workloadDeviationPercent = jiraMetrics.hasData
+      ? Number((((currentTasks - baselineTasks) / baselineTasks) * 100).toFixed(1))
+      : 0;
 
     const isAfterHours = email.is_after_hours;
     const afterHoursRatio = isAfterHours ? 100.0 : 0.0;
     const meetingHours = 0.0; // Strictly 0 if no real meeting stream to avoid fake numbers
-    const deadlinePressure = jiraMetrics.deadlinePressure || (jiraMetrics.overdueIssues > 0 ? 65 : 25);
-    const velocityDelta = jiraMetrics.completedIssues > 0 ? Number(((jiraMetrics.completedIssues / Math.max(1, currentTasks)) * 50).toFixed(1)) : 0;
+    const deadlinePressure = jiraMetrics.deadlinePressure;
+    const velocityDelta =
+      jiraMetrics.hasData && jiraMetrics.completedIssues > 0
+        ? Number(((jiraMetrics.completedIssues / Math.max(1, currentTasks)) * 50).toFixed(1))
+        : 0;
     const sentimentIndicator = 0.0; // Strictly neutral
 
     const featureVector = [
@@ -319,10 +340,18 @@ class LiveEventService {
       jiraSummary: {
         totalIssues: jiraMetrics.totalIssues,
         openIssues: jiraMetrics.openIssues,
+        completedIssues: jiraMetrics.completedIssues,
         overdueIssues: jiraMetrics.overdueIssues,
         dueSoonIssues: jiraMetrics.dueSoonIssues,
         completionRate: jiraMetrics.completionRate,
+        deadlinePressure: jiraMetrics.deadlinePressure,
+        jiraAccountId: mappedJiraAccountId,
+        projectKey: jiraProvider.getProjectKey(),
       },
+      jiraTasks,
+      jiraTaskScope,
+      jiraDueSoonWindowDays,
+      jiraUnavailableReason,
       dataSources: ['Gmail Metadata', 'Jira Cloud (KAN)'],
       privacyNotice: 'Differential Privacy protected. Strict zero inspection of email body or attachments.',
       createdAt,

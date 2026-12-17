@@ -17,7 +17,33 @@ function formatSupabaseUrl(url: string): string {
 
 const rawUrl = process.env.SUPABASE_URL || '';
 const SUPABASE_URL = formatSupabaseUrl(rawUrl);
-const SUPABASE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY || '';
+const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
+const SUPABASE_KEY = SUPABASE_SERVICE_KEY || process.env.SUPABASE_ANON_KEY || '';
+
+/**
+ * Inspects the configured server-side Supabase key role without ever exposing or logging the key.
+ */
+export function getSupabaseKeyRole(): 'service_role' | 'secret' | 'anon' | 'missing' {
+  if (!SUPABASE_KEY) return 'missing';
+  if (SUPABASE_KEY.startsWith('sb_secret_')) return 'secret';
+  if (SUPABASE_KEY.startsWith('sb_publishable_')) return 'anon';
+  try {
+    const parts = SUPABASE_KEY.split('.');
+    if (parts.length === 3) {
+      const payload = JSON.parse(Buffer.from(parts[1], 'base64').toString('utf8'));
+      if (payload?.role === 'service_role') return 'service_role';
+      if (payload?.role === 'anon') return 'anon';
+    }
+  } catch {
+    // Non-JWT opaque key
+  }
+  return 'anon';
+}
+
+export function hasServiceRolePrivileges(): boolean {
+  const role = getSupabaseKeyRole();
+  return role === 'service_role' || role === 'secret';
+}
 
 // Runtime mode state (can be toggled live via settings API)
 let runtimeDemoMode: boolean = process.env.DEMO_MODE !== 'false';

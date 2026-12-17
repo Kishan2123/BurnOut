@@ -56,6 +56,22 @@ export interface ContributingFactor {
   explanation: string;
 }
 
+export type JiraDeadlineStatus = 'Overdue' | 'Due Soon' | 'Upcoming' | 'Completed' | 'No Due Date';
+
+export interface JiraTaskDetail {
+  issueKey: string;
+  title: string;
+  description: string | null;
+  status: string;
+  priority: string | null;
+  assignee: string | null;
+  assigneeAccountId: string | null;
+  employeeCode: string | null;
+  createdDate: string | null;
+  dueDate: string | null;
+  deadlineStatus: JiraDeadlineStatus;
+}
+
 export interface RiskAnalysisResult {
   teamId: string;
   teamName: string;
@@ -90,10 +106,18 @@ export interface RiskAnalysisResult {
   jiraSummary?: {
     totalIssues: number;
     openIssues: number;
+    completedIssues?: number;
     overdueIssues: number;
     dueSoonIssues: number;
     completionRate: number;
+    deadlinePressure?: number;
+    jiraAccountId?: string;
+    projectKey?: string;
   };
+  jiraTasks?: JiraTaskDetail[];
+  jiraTaskScope?: string;
+  jiraDueSoonWindowDays?: number;
+  jiraUnavailableReason?: string | null;
   dataSource?: string;
   isLiveMode?: boolean;
   createdAt?: string;
@@ -152,22 +176,75 @@ export interface WorkloadAnalytics {
   privacyNotice?: string;
 }
 
+export interface ReceivedEmailEvent {
+  gmailMessageId: string;
+  threadId?: string | null;
+  senderEmail: string;
+  recipientEmail: string | null;
+  subject: string;
+  receivedAt: string;
+  employeeName: string | null;
+  employeeCode: string | null;
+  teamId: string | null;
+  isAfterHours: boolean;
+  timingClassification: 'After-hours' | 'During working hours';
+  processingStatus: 'Analyzed' | 'Received' | 'Processing';
+}
+
+export interface InternalMessage {
+  id: string;
+  sender_user_id: string;
+  sender_name: string;
+  sender_role: string;
+  recipient_user_id: string | null;
+  recipient_name: string | null;
+  recipient_role: string;
+  team_id: string;
+  team_name?: string;
+  subject: string;
+  message_content: string;
+  status: 'sent' | 'delivered' | 'read';
+  created_at: string;
+  read_at: string | null;
+}
+
+export interface TeamLeaderRecipient {
+  id: string;
+  name: string;
+  email: string;
+  teamId: string | null;
+  teamName: string | null;
+  department: string | null;
+}
+
+export interface TeamOption {
+  id: string;
+  name: string;
+  department: string;
+  leadName: string | null;
+}
+
 export interface CommunicationAnalytics {
   teamId: string;
   teamName: string;
+  range?: string;
   emailVolume: {
     totalEmailsWeekly: number;
+    totalEmails?: number;
+    workingHoursCount?: number;
+    afterHoursCount?: number;
     afterHoursEmailPercent: number;
     afterHoursDeltaVsBaseline: number;
     avgResponseLatencyHours: number;
   };
-  meetings: {
+  receivedEmails?: ReceivedEmailEvent[];
+  meetings?: {
     meetingsPerWeek: number;
     totalMeetingHours: number;
     avgDurationMinutes: number;
     backToBackCount: number;
     meetingLoadIndex: number;
-  };
+  } | null;
   weeklyMeetingTrend: {
     week: string;
     meetingHours: number;
@@ -178,8 +255,22 @@ export interface CommunicationAnalytics {
     week: string;
     normalVolume: number;
     afterHoursVolume: number;
+    totalEvents?: number;
   }[];
-  privacyAssurance: string;
+  poller?: {
+    isRunning: boolean;
+    intervalSeconds: number;
+    isGmailConnected: boolean;
+    status: string;
+    statusNote: string;
+    lastPollTimestamp: string | null;
+    lastPollStatus: string;
+    monitoredMailbox: string;
+    monitoredEmployeeEmail: string;
+  };
+  isLiveMode?: boolean;
+  dataSource?: string;
+  privacyAssurance?: string;
 }
 
 export interface ReportItem {
@@ -233,6 +324,10 @@ export interface ReportItem {
   }[];
   recommendedAction?: string;
   jiraSummary?: any;
+  jiraTasks?: JiraTaskDetail[];
+  jiraTaskScope?: string;
+  jiraDueSoonWindowDays?: number;
+  jiraUnavailableReason?: string | null;
   dataSources?: string[];
   privacyNotice?: string;
   createdAt?: string;
@@ -308,10 +403,18 @@ export interface EmailReportEvent {
   jiraSummary: {
     totalIssues: number;
     openIssues: number;
+    completedIssues?: number;
     overdueIssues: number;
     dueSoonIssues: number;
     completionRate: number;
+    deadlinePressure?: number;
+    jiraAccountId?: string;
+    projectKey?: string;
   };
+  jiraTasks?: JiraTaskDetail[];
+  jiraTaskScope?: string;
+  jiraDueSoonWindowDays?: number;
+  jiraUnavailableReason?: string | null;
   dataSources: string[];
   privacyNotice: string;
   createdAt: string;
@@ -337,6 +440,58 @@ export interface DashboardResponse {
   recentEmailReports?: EmailReportEvent[];
   recentEmails?: any[];
   selectedTeam: { id: string; name: string } | null;
+  jira?: {
+    configured: boolean;
+    connected: boolean;
+    status: string;
+    statusNote: string;
+    lastSyncAt: string | null;
+    projectKey: string;
+    projectName: string | null;
+    mappedEmployee: {
+      employeeCode: string;
+      jiraAccountId: string;
+      displayName: string;
+      email: string;
+    } | null;
+    projectMetrics: {
+      totalIssues: number;
+      openIssues: number;
+      completedIssues: number;
+      overdueIssues: number;
+      dueSoonIssues: number;
+      completionRate: number;
+      deadlinePressure: number;
+      cycleTimeDays: number;
+      sprintVelocity: number;
+      dataSufficiency: 'SUFFICIENT_DATA' | 'INSUFFICIENT_DATA';
+      statusNote: string;
+    };
+    employeeMetrics: {
+      totalIssues: number;
+      openIssues: number;
+      completedIssues: number;
+      overdueIssues: number;
+      dueSoonIssues: number;
+      completionRate: number;
+      deadlinePressure: number;
+      cycleTimeDays: number;
+      sprintVelocity: number;
+      dataSufficiency: 'SUFFICIENT_DATA' | 'INSUFFICIENT_DATA';
+      statusNote: string;
+    };
+    issues: {
+      issueKey: string;
+      summary: string;
+      status: string;
+      priority?: string;
+      assigneeAccountId: string | null;
+      employeeCode: string | null;
+      createdDate: string | null;
+      dueDate: string | null;
+      isOverdue: boolean;
+    }[];
+  };
   poller?: {
     isRunning: boolean;
     intervalSeconds: number;
@@ -362,6 +517,8 @@ export interface DashboardResponse {
     dataSource?: string;
     isLiveMode?: boolean;
     dataSufficiency?: string;
+    isJiraConnected?: boolean;
+    databaseError?: string | null;
   };
 }
 

@@ -8,24 +8,26 @@ export interface AuthenticatedRequest extends Request {
 }
 
 /**
- * Middleware that authenticates incoming requests via Bearer JWT token.
+ * Middleware that authenticates incoming requests via signed Bearer JWT token.
+ * Rejects missing, tampered, or expired tokens; never trusts client-supplied role headers.
  */
 export function authenticateToken(req: AuthenticatedRequest, res: Response, next: NextFunction) {
   const authHeader = req.headers['authorization'];
-  const token = authHeader && authHeader.split(' ')[1];
+  const rawToken = authHeader && authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
 
-  if (!token) {
+  if (!rawToken) {
     return res.status(401).json({ error: 'Authentication token required' });
   }
 
-  // Handle demo token
-  if (token.startsWith('demo_jwt_token_')) {
-    // Demo token accepted in demo mode
-    return next();
-  }
+  const token = rawToken.startsWith('demo_jwt_token_')
+    ? rawToken.slice('demo_jwt_token_'.length)
+    : rawToken;
 
   try {
-    const decoded = jwt.verify(token, envConfig.jwtSecret) as any;
+    const decoded = jwt.verify(token, envConfig.jwtSecret) as { user?: User };
+    if (!decoded?.user?.id || !decoded?.user?.role) {
+      return res.status(403).json({ error: 'Invalid authorization token payload' });
+    }
     req.user = decoded.user;
     next();
   } catch (err) {
@@ -35,14 +37,14 @@ export function authenticateToken(req: AuthenticatedRequest, res: Response, next
 
 /**
  * Role-Based Access Control (RBAC) middleware.
- * Ensures the authenticated user possesses one of the required authorization roles.
+ * Strictly validates req.user.role from the verified JWT (never trusts request headers or body).
  */
 export function requireRole(allowedRoles: (Role | string)[]) {
   return (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
-    const userRole = req.user?.role || (req.headers['x-demo-role'] as string);
+    const userRole = req.user?.role;
 
     if (!userRole) {
-      return res.status(401).json({ error: 'User role not established' });
+      return res.status(401).json({ error: 'Authenticated user role not established' });
     }
 
     const normalizedUserRole = userRole.toUpperCase();

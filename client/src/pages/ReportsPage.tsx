@@ -2,22 +2,17 @@ import React, { useEffect, useState } from 'react';
 import {
   FileText,
   Printer,
-  Sparkles,
   ShieldCheck,
   CheckCircle2,
-  AlertCircle,
   Eye,
-  RefreshCw,
-  Mail,
-  CheckSquare,
 } from 'lucide-react';
 import { RiskBadge } from '../components/common/RiskBadge.js';
+import { JiraTaskDetailsTable } from '../components/common/JiraTaskDetailsTable.js';
 import { api } from '../services/api.js';
 
 export const ReportsPage: React.FC = () => {
   const [reports, setReports] = useState<any[]>([]);
   const [selectedReport, setSelectedReport] = useState<any | null>(null);
-  const [generating, setGenerating] = useState(false);
   const [loading, setLoading] = useState(true);
 
   const loadReports = async () => {
@@ -41,25 +36,15 @@ export const ReportsPage: React.FC = () => {
     loadReports();
   }, []);
 
-  const handleGenerateFresh = async () => {
-    setGenerating(true);
-    try {
-      const res = await api.generateReport('weekly');
-      if (res?.report) {
-        const newId = (res.report.reportId || res.report.id);
-        setReports([res.report, ...reports.filter((r) => (r.reportId || r.id) !== newId)]);
-        setSelectedReport(res.report);
-      }
-    } finally {
-      setGenerating(false);
-    }
-  };
-
   const handleExportHtml = (reportId: string) => {
     window.open(api.getReportHtmlUrl(reportId), '_blank');
   };
 
   const handlePrint = () => {
+    if (selectedReport?.reportId) {
+      window.open(`${api.getReportHtmlUrl(selectedReport.reportId)}?autoprint=1`, '_blank');
+      return;
+    }
     window.print();
   };
 
@@ -97,24 +82,13 @@ export const ReportsPage: React.FC = () => {
         }
       `}</style>
 
-      {/* Header and Generation Action */}
+      {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 no-print">
         <div>
           <h1 className="text-2xl font-bold text-slate-900 tracking-tight">Work-Pattern Reports & Exports</h1>
           <p className="text-xs text-slate-500 mt-1">
             Official analytical assessments generated per employee email event from Gmail metadata and Jira.
           </p>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <button
-            onClick={handleGenerateFresh}
-            disabled={generating}
-            className="px-3.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-semibold shadow-xs transition-colors flex items-center gap-1.5 disabled:opacity-50"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${generating ? 'animate-spin' : ''}`} />
-            <span>Generate New Assessment</span>
-          </button>
         </div>
       </div>
 
@@ -232,6 +206,43 @@ export const ReportsPage: React.FC = () => {
               </div>
             </div>
 
+            {/* Jira Workload Summary & Assigned Task Details */}
+            {selectedReport.jiraSummary && (
+              <div className="p-4 bg-slate-50/80 rounded-lg border border-slate-200/80">
+                <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">
+                  Jira Cloud ({selectedReport.jiraSummary.projectKey || 'KAN'}) — Real Task Data
+                </span>
+                <div className="flex items-center gap-3 mt-2 flex-wrap">
+                  <span className="text-xs bg-white border border-slate-200 px-2.5 py-1 rounded font-mono">
+                    Total: {selectedReport.jiraSummary.totalIssues}
+                  </span>
+                  <span className="text-xs bg-white border border-slate-200 px-2.5 py-1 rounded font-mono">
+                    Open: {selectedReport.jiraSummary.openIssues}
+                  </span>
+                  <span className="text-xs bg-white border border-slate-200 px-2.5 py-1 rounded font-mono">
+                    Completed: {selectedReport.jiraSummary.completedIssues ?? Math.max(0, selectedReport.jiraSummary.totalIssues - selectedReport.jiraSummary.openIssues)}
+                  </span>
+                  <span className="text-xs bg-rose-50 text-rose-800 border border-rose-200 px-2.5 py-1 rounded font-mono">
+                    Overdue: {selectedReport.jiraSummary.overdueIssues}
+                  </span>
+                  <span className="text-xs bg-amber-50 text-amber-800 border border-amber-200 px-2.5 py-1 rounded font-mono">
+                    Due Soon: {selectedReport.jiraSummary.dueSoonIssues}
+                  </span>
+                  <span className="text-xs bg-white border border-slate-200 px-2.5 py-1 rounded font-mono">
+                    Completion: {selectedReport.jiraSummary.completionRate}%
+                  </span>
+                </div>
+              </div>
+            )}
+
+            <JiraTaskDetailsTable
+              tasks={selectedReport.jiraTasks}
+              scope={selectedReport.jiraTaskScope}
+              dueSoonWindowDays={selectedReport.jiraDueSoonWindowDays}
+              unavailableReason={selectedReport.jiraUnavailableReason}
+              projectKey={selectedReport.jiraSummary?.projectKey || 'KAN'}
+            />
+
             {/* 1. What Changed */}
             <div className="space-y-1.5">
               <h3 className="text-xs font-bold text-slate-600 uppercase tracking-wider">
@@ -276,7 +287,7 @@ export const ReportsPage: React.FC = () => {
                           <td className="px-4 py-2.5 text-slate-700">{f.current}</td>
                           <td className="px-4 py-2.5 text-slate-500">{f.baseline}</td>
                           <td className="px-4 py-2.5 font-semibold text-indigo-700">{f.change}</td>
-                          <td className="px-4 py-2.5 text-slate-600">{f.simpleExplanation}</td>
+                          <td className="px-4 py-2.5 text-slate-600">{f.explanation || f.simpleExplanation || '-'}</td>
                         </tr>
                       ))}
                     </tbody>

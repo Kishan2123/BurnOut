@@ -112,6 +112,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
                 recentEmailReports: res.recentEmailReports,
                 recentAlerts: res.recentAlerts,
                 poller: res.poller,
+                jira: res.jira,
               };
             });
           }
@@ -183,7 +184,17 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
         </span>
       </div>
 
-      {/* Primary Demonstration: Employee Reports / Live Email Activity */}
+      {data.meta?.databaseError && (
+        <div className="bg-amber-50 border border-amber-200 px-4 py-2.5 rounded-xl text-xs flex items-center gap-2 text-amber-900">
+          <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600" />
+          <span>
+            <strong>Supabase Notice:</strong> {data.meta.databaseError} — Historical team charts are unavailable (no synthetic CSV fallback used in LIVE MODE).
+          </span>
+        </div>
+      )}
+
+      {/* Primary Demonstration: Employee Reports / Live Email Activity (Strictly hidden on Team Leader dashboard) */}
+      {role !== 'team_leader' && (
       <div className="bg-white rounded-xl border border-slate-200/90 shadow-xs overflow-hidden">
         <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/60">
           <div className="flex items-center gap-2.5">
@@ -349,7 +360,122 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate }) => {
           </div>
         )}
       </div>
+      )}
 
+
+      {/* Live Jira Cloud Project Summary (Real Retrieved Data) */}
+      {data.jira && (
+        <div className="bg-white rounded-xl border border-slate-200/90 shadow-xs overflow-hidden">
+          <div className="px-6 py-4 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-slate-50/60">
+            <div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h3 className="text-sm font-bold text-slate-900">
+                  Live Jira Cloud Workload — Project {data.jira.projectKey}
+                  {data.jira.projectName ? ` (${data.jira.projectName})` : ''}
+                </h3>
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
+                    data.jira.connected
+                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                      : 'bg-amber-50 text-amber-800 border-amber-200'
+                  }`}
+                >
+                  {data.jira.connected ? 'Jira Live Connected' : data.jira.status}
+                </span>
+              </div>
+              <p className="text-xs text-slate-500 mt-0.5">
+                {data.jira.mappedEmployee
+                  ? `Mapped ${data.jira.mappedEmployee.employeeCode} (${data.jira.mappedEmployee.displayName}) → Jira Account ${data.jira.mappedEmployee.jiraAccountId}`
+                  : data.jira.statusNote}
+              </p>
+            </div>
+            {data.jira.lastSyncAt && (
+              <span className="text-[11px] text-slate-500 font-mono">
+                Synced: {new Date(data.jira.lastSyncAt).toLocaleTimeString()}
+              </span>
+            )}
+          </div>
+
+          {data.jira.projectMetrics.dataSufficiency === 'SUFFICIENT_DATA' ? (
+            <div className="p-5 space-y-4">
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+                <div className="bg-slate-50 border border-slate-200/80 rounded-lg p-3">
+                  <div className="text-[10px] font-semibold uppercase text-slate-500">Project Issues</div>
+                  <div className="text-lg font-bold text-slate-900">{data.jira.projectMetrics.totalIssues}</div>
+                  <div className="text-[10px] text-slate-500">EMP001: {data.jira.employeeMetrics.totalIssues} assigned</div>
+                </div>
+                <div className="bg-slate-50 border border-slate-200/80 rounded-lg p-3">
+                  <div className="text-[10px] font-semibold uppercase text-slate-500">Open Tasks</div>
+                  <div className="text-lg font-bold text-blue-700">{data.jira.projectMetrics.openIssues}</div>
+                  <div className="text-[10px] text-slate-500">EMP001: {data.jira.employeeMetrics.openIssues} open</div>
+                </div>
+                <div className="bg-slate-50 border border-slate-200/80 rounded-lg p-3">
+                  <div className="text-[10px] font-semibold uppercase text-slate-500">Completed</div>
+                  <div className="text-lg font-bold text-emerald-700">{data.jira.projectMetrics.completedIssues}</div>
+                  <div className="text-[10px] text-slate-500">{data.jira.projectMetrics.completionRate}% rate</div>
+                </div>
+                <div className="bg-slate-50 border border-slate-200/80 rounded-lg p-3">
+                  <div className="text-[10px] font-semibold uppercase text-slate-500">Overdue Tasks</div>
+                  <div className="text-lg font-bold text-rose-700">{data.jira.projectMetrics.overdueIssues}</div>
+                  <div className="text-[10px] text-slate-500">EMP001: {data.jira.employeeMetrics.overdueIssues} overdue</div>
+                </div>
+                <div className="bg-slate-50 border border-slate-200/80 rounded-lg p-3">
+                  <div className="text-[10px] font-semibold uppercase text-slate-500">Due Soon (≤3d)</div>
+                  <div className="text-lg font-bold text-amber-700">{data.jira.projectMetrics.dueSoonIssues}</div>
+                  <div className="text-[10px] text-slate-500">EMP001: {data.jira.employeeMetrics.dueSoonIssues} due soon</div>
+                </div>
+                <div className="bg-slate-50 border border-slate-200/80 rounded-lg p-3">
+                  <div className="text-[10px] font-semibold uppercase text-slate-500">Deadline Pressure</div>
+                  <div className="text-lg font-bold text-orange-700">{data.jira.projectMetrics.deadlinePressure}%</div>
+                  <div className="text-[10px] text-slate-500">EMP001: {data.jira.employeeMetrics.deadlinePressure}%</div>
+                </div>
+              </div>
+
+              {data.jira.issues.length > 0 && (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs border-collapse">
+                    <thead>
+                      <tr className="border-b border-slate-200 text-[10px] uppercase text-slate-500">
+                        <th className="py-2 pr-3 font-semibold">Key</th>
+                        <th className="py-2 pr-3 font-semibold">Summary</th>
+                        <th className="py-2 pr-3 font-semibold">Status</th>
+                        <th className="py-2 pr-3 font-semibold">Mapped Employee</th>
+                        <th className="py-2 font-semibold">Due Date</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {data.jira.issues.slice(0, 10).map((issue) => (
+                        <tr key={issue.issueKey} className="hover:bg-slate-50/70">
+                          <td className="py-2 pr-3 font-mono font-semibold text-blue-700">{issue.issueKey}</td>
+                          <td className="py-2 pr-3 text-slate-800">{issue.summary}</td>
+                          <td className="py-2 pr-3">
+                            <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-[11px]">
+                              {issue.status}
+                            </span>
+                          </td>
+                          <td className="py-2 pr-3 font-mono text-[11px] text-slate-600">
+                            {issue.employeeCode || (issue.assigneeAccountId ? issue.assigneeAccountId : 'Unassigned')}
+                          </td>
+                          <td className="py-2 font-mono text-[11px] text-slate-600">
+                            {issue.dueDate || '—'}
+                            {issue.isOverdue && (
+                              <span className="ml-1.5 text-[10px] text-rose-700 font-semibold">(Overdue)</span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="p-5 text-xs text-slate-500">
+              {data.jira.projectMetrics.statusNote || data.jira.statusNote}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* 6 KPI Cards */}
       <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">

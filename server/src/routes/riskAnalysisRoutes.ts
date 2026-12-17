@@ -3,6 +3,8 @@ import { liveEventService } from '../services/liveEventService.js';
 import { workplaceAnalytics } from '../analytics/workplaceAnalytics.js';
 import { teamRepository } from '../repositories/index.js';
 import { envConfig, isSupabaseConfigured, getSupabaseAdminClient } from '../config/supabase.js';
+import { jiraProvider } from '../integrations/jiraProvider.js';
+import { JIRA_DUE_SOON_DAYS } from '../repositories/jiraRepository.js';
 
 export const riskAnalysisRouter = Router();
 
@@ -37,6 +39,52 @@ riskAnalysisRouter.get('/:reportId?', async (req, res) => {
 
     // If we have an event report (from live email pipeline):
     if (eventReport) {
+      let jiraTasks = Array.isArray(eventReport.jiraTasks) ? eventReport.jiraTasks : undefined;
+      let jiraTaskScope = eventReport.jiraTaskScope;
+      let jiraDueSoonWindowDays = eventReport.jiraDueSoonWindowDays ?? JIRA_DUE_SOON_DAYS;
+      let jiraUnavailableReason = eventReport.jiraUnavailableReason ?? null;
+      let jiraSummary = eventReport.jiraSummary;
+
+      // Enrich historical reports generated prior to task-detail snapshotting from live Jira
+      if (!jiraTasks) {
+        try {
+          const snapshot = await jiraProvider.getEmployeeTaskSnapshot(
+            eventReport.employeeCode || 'EMP001',
+            false
+          );
+          jiraTasks = snapshot.tasks;
+          jiraTaskScope = snapshot.scope;
+          jiraDueSoonWindowDays = snapshot.dueSoonWindowDays;
+          jiraUnavailableReason = snapshot.unavailableReason;
+          if (!jiraSummary && snapshot.metrics.dataSufficiency === 'SUFFICIENT_DATA') {
+            jiraSummary = {
+              totalIssues: snapshot.metrics.totalIssues,
+              openIssues: snapshot.metrics.openIssues,
+              completedIssues: snapshot.metrics.completedIssues,
+              overdueIssues: snapshot.metrics.overdueIssues,
+              dueSoonIssues: snapshot.metrics.dueSoonIssues,
+              completionRate: snapshot.metrics.completionRate,
+              deadlinePressure: snapshot.metrics.deadlinePressure,
+              jiraAccountId: snapshot.mappedAccountId || undefined,
+              projectKey: snapshot.projectKey,
+            };
+          } else if (jiraSummary && jiraSummary.completedIssues === undefined) {
+            jiraSummary = {
+              ...jiraSummary,
+              completedIssues: Math.max(0, jiraSummary.totalIssues - jiraSummary.openIssues),
+            };
+          }
+        } catch (jiraErr: any) {
+          jiraTasks = [];
+          jiraUnavailableReason = `Jira task retrieval unavailable: ${jiraErr.message}`;
+        }
+      } else if (jiraSummary && jiraSummary.completedIssues === undefined) {
+        jiraSummary = {
+          ...jiraSummary,
+          completedIssues: Math.max(0, jiraSummary.totalIssues - jiraSummary.openIssues),
+        };
+      }
+
       return res.json({
         result: {
           reportId: eventReport.reportId,
@@ -76,7 +124,11 @@ riskAnalysisRouter.get('/:reportId?', async (req, res) => {
           dataSource: 'Live Pipeline (Gmail Metadata + Jira Cloud KAN)',
           dataSufficiency: 'SUFFICIENT_DATA',
           isLiveMode: true,
-          jiraSummary: eventReport.jiraSummary,
+          jiraSummary,
+          jiraTasks,
+          jiraTaskScope,
+          jiraDueSoonWindowDays,
+          jiraUnavailableReason,
           createdAt: eventReport.createdAt,
         },
         allTeamsRiskOverview: [],
